@@ -12,34 +12,64 @@ const STOPS = [
   [1.00, [252, 255, 164]],
 ];
 
+// Was 198. About a quarter lower so streets and names show through the heat.
+const HEAT_ALPHA = 148;
+
 const state = {
   who: "aiden",
   mode: "to_work",
   index: {},
   tap: null,
+  placeLabel: "",
 };
 
 let data = null;
 let map = null;
 let overlay = null;
-let tapMarker = null;
+let pin = null;
 let grid = new Map();
 let mask = null;
 let paintQueued = false;
+let searchTimer = 0;
+let searchAbort = null;
 const areaRing = [];
+const geocoder = getGeocoder("photon");
 
 const whoBar = document.getElementById("who");
 const modeBar = document.getElementById("mode");
 const sliderBox = document.getElementById("sliders");
 const togetherNote = document.getElementById("together-note");
-const legend = document.getElementById("legend");
 const sheet = document.getElementById("sheet");
 const about = document.getElementById("about");
 const statusEl = document.getElementById("status");
+const dock = document.getElementById("dock");
+const dockBody = document.getElementById("dock-body");
+const dockToggle = document.getElementById("dock-toggle");
+const searchForm = document.getElementById("search");
+const searchInput = document.getElementById("search-input");
+const searchOpen = document.getElementById("search-open");
+const suggestions = document.getElementById("suggestions");
+const searchNote = document.getElementById("search-note");
 
 document.getElementById("close").addEventListener("click", closeSheet);
 document.getElementById("about-open").addEventListener("click", openAbout);
 document.getElementById("about-close").addEventListener("click", closeAbout);
+dockToggle.addEventListener("click", () => setDockOpen(dockBody.hidden));
+searchOpen.addEventListener("click", () => setSearchOpen(searchForm.hidden));
+searchForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const first = suggestions.querySelector("button");
+  if (first) first.click();
+});
+searchInput.addEventListener("input", () => {
+  window.clearTimeout(searchTimer);
+  const query = searchInput.value.trim();
+  if (query.length < 3) {
+    clearSuggestions();
+    return;
+  }
+  searchTimer = window.setTimeout(() => runSearch(query), 400);
+});
 
 modeBar.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-mode]");
@@ -49,6 +79,7 @@ modeBar.addEventListener("click", (event) => {
     item.setAttribute("aria-pressed", item === button ? "true" : "false");
   }
   renderSliders();
+  renderDockSummary();
   requestPaint();
 });
 
@@ -81,10 +112,12 @@ function boot() {
   grid = new Map(data.cells.map((cell) => [`${cell.row},${cell.col}`, cell]));
   buildWho();
   renderSliders();
+  renderDockSummary();
   fillAbout();
   buildMap();
+  syncDock();
   requestPaint();
-  window.__commute = { data, map, state };
+  window.__commute = { data, map, state, geocoder };
 }
 
 function preferred(slots, want) {
@@ -108,8 +141,9 @@ function whoButton(label, id) {
     for (const item of whoBar.querySelectorAll("button")) {
       item.setAttribute("aria-pressed", item === button ? "true" : "false");
     }
-    togetherNote.hidden = id !== "together";
+    togetherNote.hidden = id !== "together" || dockBody.hidden;
     renderSliders();
+    renderDockSummary();
     requestPaint();
   });
   return button;
@@ -117,9 +151,7 @@ function whoButton(label, id) {
 
 function renderSliders() {
   sliderBox.replaceChildren();
-  const people = state.who === "together"
-    ? data.commuters
-    : data.commuters.filter((person) => person.id === state.who);
+  const people = shownPeople();
   for (const person of people) {
     const slots = person.slots[state.mode];
     const index = Math.min(Math.max(state.index[person.id][state.mode], 0), slots.length - 1);
@@ -139,11 +171,18 @@ function renderSliders() {
       state.index[person.id][state.mode] = next;
       caption.textContent = sentence(person, slots[next]);
       input.setAttribute("aria-label", caption.textContent);
+      renderDockSummary();
       requestPaint();
     });
     row.append(caption, input);
     sliderBox.append(row);
   }
+}
+
+function shownPeople() {
+  return state.who === "together"
+    ? data.commuters
+    : data.commuters.filter((person) => person.id === state.who);
 }
 
 function sentence(person, slot) {
@@ -152,8 +191,96 @@ function sentence(person, slot) {
   return state.who === "together" ? `${person.name} · ${line}` : line;
 }
 
+function renderDockSummary() {
+  const summary = document.getElementById("dock-summary");
+  summary.replaceChildren();
+  for (const person of shownPeople()) {
+    const slots = person.slots[state.mode];
+    const line = document.createElement("span");
+    line.textContent = sentence(person, slots[state.index[person.id][state.mode]]);
+    summary.append(line);
+  }
+  syncDock();
+}
+
+function setDockOpen(open) {
+  dockBody.hidden = !open;
+  dockToggle.setAttribute("aria-expanded", open ? "true" : "false");
+  togetherNote.hidden = !open || state.who !== "together";
+  syncDock();
+}
+
+function syncDock() {
+  if (!dock) return;
+  document.documentElement.style.setProperty("--dock", `${dock.offsetHeight}px`);
+}
+
+function setSearchOpen(open) {
+  searchForm.hidden = !open;
+  searchOpen.setAttribute("aria-expanded", open ? "true" : "false");
+  if (map) map.getContainer().classList.toggle("hide-credit", open || !sheet.hidden || !about.hidden);
+  if (open) searchInput.focus();
+  else clearSuggestions();
+}
+
+function clearSuggestions() {
+  suggestions.replaceChildren();
+  suggestions.hidden = true;
+  searchNote.hidden = true;
+}
+
+async function runSearch(query) {
+  if (searchAbort) searchAbort.abort();
+  searchAbort = new AbortController();
+  searchNote.hidden = true;
+  try {
+    const places = await geocoder.suggest(query, { signal: searchAbort.signal });
+    if (searchInput.value.trim() !== query) return;
+    showSuggestions(places);
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    suggestions.hidden = true;
+    searchNote.hidden = false;
+    searchNote.textContent = "Search isn't available right now.";
+  }
+}
+
+function showSuggestions(places) {
+  suggestions.replaceChildren();
+  if (!places.length) {
+    suggestions.hidden = true;
+    searchNote.hidden = false;
+    searchNote.textContent = "No matches in the Los Angeles area.";
+    return;
+  }
+  searchNote.hidden = true;
+  for (const place of places) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "option");
+    button.textContent = place.label;
+    button.addEventListener("click", () => choosePlace(place));
+    item.append(button);
+    suggestions.append(item);
+  }
+  suggestions.hidden = false;
+}
+
+function choosePlace(place) {
+  searchInput.value = place.label;
+  clearSuggestions();
+  setDockOpen(false);
+  state.tap = { lat: place.lat, lon: place.lon };
+  state.placeLabel = place.label;
+  if (map.getZoom() < 13) map.flyTo([place.lat, place.lon], 14, { duration: 0.45 });
+  else map.flyTo([place.lat, place.lon], map.getZoom(), { duration: 0.45 });
+  openSheet();
+}
+
 function buildMap() {
-  map = L.map("map", { zoomControl: false, attributionControl: true });
+  map = L.map("map", { zoomControl: false, attributionControl: false });
+  L.control.attribution({ position: "bottomleft", prefix: false }).addTo(map);
   // CARTO's dark tiles now watermark without an API key. OpenStreetMap
   // tiles are free. The stylesheet turns them into a neutral dark base so
   // the heat layer stays readable. Attribution stays on the map.
@@ -166,22 +293,22 @@ function buildMap() {
   data.commuters.forEach((person) => {
     bounds.extend([person.lat, person.lon]);
     const icon = L.divIcon({
-      className: person.lon > -118.3 ? "workplace label-left" : "workplace",
+      className: "workplace",
       html: `<span class="dot"></span><em>${escapeHtml(person.label)}</em>`,
       iconSize: [12, 12],
       iconAnchor: [6, 6],
     });
     L.marker([person.lat, person.lon], { icon, interactive: false, zIndexOffset: 800 }).addTo(map);
   });
-  map.fitBounds(bounds, { paddingTopLeft: [16, 230], paddingBottomRight: [16, 88] });
+  map.fitBounds(bounds, { paddingTopLeft: [12, 78], paddingBottomRight: [12, 120] });
   map.on("click", (event) => {
-    if (!insideRing(event.latlng.lng, event.latlng.lat, areaRing)) {
-      closeSheet();
-      return;
-    }
+    clearSuggestions();
     state.tap = { lat: event.latlng.lat, lon: event.latlng.lng };
+    state.placeLabel = "Around here";
+    setDockOpen(false);
     openSheet();
   });
+  window.addEventListener("resize", syncDock);
 }
 
 function requestPaint() {
@@ -219,7 +346,7 @@ function paint() {
       pixels.data[offset] = red;
       pixels.data[offset + 1] = green;
       pixels.data[offset + 2] = blue;
-      pixels.data[offset + 3] = 198;
+      pixels.data[offset + 3] = HEAT_ALPHA;
     }
   }
   context.putImageData(pixels, 0, 0);
@@ -293,35 +420,46 @@ function thermal(amount) {
 function openSheet() {
   about.hidden = true;
   sheet.hidden = false;
-  legend.hidden = true;
+  document.body.classList.add("detail-open");
   map.getContainer().classList.add("hide-credit");
-  if (!tapMarker) {
-    tapMarker = L.circleMarker([state.tap.lat, state.tap.lon], {
-      radius: 6,
-      color: "#fffaf5",
-      weight: 2,
-      fillColor: "#fb9b06",
-      fillOpacity: 1,
+  if (!pin) {
+    pin = L.marker([state.tap.lat, state.tap.lon], {
+      icon: L.divIcon({ className: "search-pin", html: "<span></span>", iconSize: [16, 16], iconAnchor: [8, 8] }),
+      interactive: false,
+      zIndexOffset: 900,
     }).addTo(map);
   } else {
-    tapMarker.setLatLng([state.tap.lat, state.tap.lon]);
+    pin.setLatLng([state.tap.lat, state.tap.lon]);
   }
   fillSheet();
 }
 
 function closeSheet() {
   sheet.hidden = true;
-  legend.hidden = false;
-  if (about.hidden) map.getContainer().classList.remove("hide-credit");
+  if (about.hidden) {
+    document.body.classList.remove("detail-open");
+    if (searchForm.hidden) map.getContainer().classList.remove("hide-credit");
+  }
   state.tap = null;
-  if (tapMarker) {
-    map.removeLayer(tapMarker);
-    tapMarker = null;
+  state.placeLabel = "";
+  if (pin) {
+    map.removeLayer(pin);
+    pin = null;
   }
 }
 
 function fillSheet() {
+  document.getElementById("place").textContent = state.placeLabel || "Around here";
   const rows = document.getElementById("rows");
+  const outside = document.getElementById("outside");
+  const inside = insideRing(state.tap.lon, state.tap.lat, areaRing);
+  if (!inside) {
+    outside.hidden = false;
+    outside.textContent = "Outside the mapped area. Drive times are only shown inside it.";
+    rows.replaceChildren();
+    return;
+  }
+  outside.hidden = true;
   rows.replaceChildren();
   const scored = data.commuters.map((person) => {
     const minutes = samplePerson(state.tap.lat, state.tap.lon, person.id);
@@ -348,33 +486,29 @@ function fillSheet() {
     );
     rows.append(row);
   }
-  const verdict = document.getElementById("verdict");
-  if (known.length < data.commuters.length || max == null) {
-    verdict.textContent = "Together needs an estimate for both.";
-  } else if (longer.length > 1) {
-    verdict.textContent = `Together, about ${max} min. Same length.`;
-  } else {
-    verdict.textContent = `Together, about ${max} min. ${longer[0].name}'s drive is longer.`;
-  }
 }
 
 function openAbout() {
   closeSheet();
-  legend.hidden = true;
   about.hidden = false;
+  document.body.classList.add("detail-open");
   map.getContainer().classList.add("hide-credit");
 }
 
 function closeAbout() {
   about.hidden = true;
-  legend.hidden = sheet.hidden ? false : true;
-  if (sheet.hidden) map.getContainer().classList.remove("hide-credit");
+  if (sheet.hidden) {
+    document.body.classList.remove("detail-open");
+    if (searchForm.hidden) map.getContainer().classList.remove("hide-credit");
+  }
 }
 
 function fillAbout() {
   const body = document.getElementById("about-body");
   body.replaceChildren();
-  for (const line of data.about) {
+  const lines = data.about.slice();
+  lines.push("Address search uses OpenStreetMap names through Photon, kept to the Los Angeles area. It is separate from the drive-time estimate.");
+  for (const line of lines) {
     const paragraph = document.createElement("p");
     paragraph.textContent = line;
     body.append(paragraph);
