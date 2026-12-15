@@ -83,15 +83,58 @@ modeBar.addEventListener("click", (event) => {
   requestPaint();
 });
 
-fetch("data/commute.json")
-  .then((response) => {
+// Optional private view: #k=<base64url key> decrypts data/commute-tt.enc in the browser.
+// The key lives only in the URL fragment, which browsers never send to a server.
+function loadEstimate() {
+  return fetch("data/commute.json").then((response) => {
     if (!response.ok) throw new Error("The map data is not ready yet.");
     return response.json();
-  })
+  });
+}
+
+function keyFromHash() {
+  const match = /(?:^#|&)k=([A-Za-z0-9_-]{43})(?:&|$)/.exec(location.hash);
+  return match ? match[1] : null;
+}
+
+function b64decode(text) {
+  const raw = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+async function loadPrivate(keyText) {
+  if (!(window.crypto && crypto.subtle)) throw new Error("This browser cannot open the private data.");
+  const response = await fetch("data/commute-tt.enc");
+  if (!response.ok) throw new Error("The private data is not available.");
+  const box = await response.json();
+  const key = await crypto.subtle.importKey("raw", b64decode(keyText), "AES-GCM", false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64decode(box.iv) }, key, b64decode(box.ct));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function loadData() {
+  const keyText = keyFromHash();
+  if (!keyText) return loadEstimate();
+  return loadPrivate(keyText).catch(() => {
+    privateFailed = true;
+    return loadEstimate();
+  });
+}
+
+let privateFailed = false;
+
+loadData()
   .then((payload) => {
     if (payload.together !== "longer") throw new Error("This page only draws the longer commute.");
     data = payload;
     boot();
+    if (privateFailed) {
+      statusEl.hidden = false;
+      statusEl.textContent = "Could not open the private data. Showing the estimate.";
+      setTimeout(() => { statusEl.hidden = true; }, 7000);
+    }
   })
   .catch((error) => {
     statusEl.hidden = false;

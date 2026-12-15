@@ -125,6 +125,9 @@ button, input { font: inherit; touch-action: manipulation; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 
+#who { flex: 0 0 auto; }
+#who button { flex: 1 1 auto; }
+
 #dock .seg { box-shadow: none; background: #f5f5f4; margin-top: 8px; }
 
 .seg button {
@@ -135,7 +138,8 @@ button, input { font: inherit; touch-action: manipulation; }
   color: #44403c;
   font-size: 0.92rem;
   font-weight: 700;
-  padding: 0 6px;
+  padding: 0 10px;
+  white-space: nowrap;
 }
 
 .seg button[aria-pressed="true"] {
@@ -183,16 +187,19 @@ button, input { font: inherit; touch-action: manipulation; }
 
 #badge {
   align-self: center;
-  white-space: nowrap;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 7.4rem;
+  white-space: normal;
+  text-align: center;
   font-size: 0.62rem;
   font-weight: 750;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
   color: #9a3412;
   background: #ffedd5;
   border-radius: 999px;
-  padding: 8px 7px;
-  line-height: 1;
+  padding: 6px 6px;
+  line-height: 1.15;
 }
 
 #together-note {
