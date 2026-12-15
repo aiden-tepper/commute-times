@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Drive time</title>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="map"></div>
+  <section id="card">
+    <div class="card-top">
+      <h1>Drive time</h1>
+      <span id="badge">Estimated</span>
+      <button type="button" id="about-open">About</button>
+    </div>
+    <div class="seg" id="who" role="group" aria-label="Whose drive"></div>
+    <p id="together-note" hidden>The longer of the two commutes.</p>
+    <div class="seg" id="mode" role="group" aria-label="Which trip">
+      <button type="button" data-mode="to_work" aria-pressed="true">To work</button>
+      <button type="button" data-mode="from_work" aria-pressed="false">Heading home</button>
+    </div>
+    <div id="sliders"></div>
+  </section>
+  <section id="legend">
+    <div class="legend-words"><span>Shorter</span><span>Longer</span></div>
+    <div class="ramp" aria-hidden="true"></div>
+    <div class="legend-words"><span id="leg-min"></span><span id="leg-max"></span></div>
+  </section>
+  <section id="sheet" hidden>
+    <div class="sheet-top">
+      <p id="place">Around here</p>
+      <button type="button" id="close">Close</button>
+    </div>
+    <div id="rows"></div>
+    <p id="verdict"></p>
+  </section>
+  <section id="about" hidden>
+    <div class="sheet-top">
+      <p>About this data</p>
+      <button type="button" id="about-close">Close</button>
+    </div>
+    <div id="about-body"></div>
+  </section>
+  <p id="status" hidden></p>
+  <script src="vendor/leaflet.js"></script>
+  <script src="interpolate.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
