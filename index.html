@@ -5,61 +5,92 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Drive time</title>
   <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0b0b0f">
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="app.css">
 </head>
-<body>
-  <div id="map"></div>
-  <header id="top">
+<body class="is-loading">
+  <div id="map" aria-label="Drive-time map"></div>
+
+  <header id="top" class="glass-wrap">
     <div class="top-row">
-      <div class="seg" id="who" role="group" aria-label="Whose drive"></div>
-      <span id="badge">Estimated</span>
-      <button type="button" id="search-open" aria-expanded="false" aria-controls="search">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <div class="bar glass" id="who-bar">
+        <div class="seg" id="who" role="group" aria-label="Whose drive"><span class="seg-thumb" aria-hidden="true"></span></div>
+      </div>
+      <button type="button" class="glass round" id="search-open" aria-expanded="false" aria-controls="search">
+        <svg class="ico-search" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <svg class="ico-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         <span class="sr">Search an address</span>
       </button>
     </div>
-    <form id="search" role="search" hidden>
+    <form id="search" class="glass" role="search" inert>
       <input id="search-input" type="search" placeholder="Search an address" autocomplete="off" enterkeyhint="search" aria-label="Search an address" aria-controls="suggestions" aria-autocomplete="list">
       <ul id="suggestions" role="listbox" hidden></ul>
       <p id="search-note" hidden></p>
     </form>
+    <p id="badge" class="chip glass" hidden><i aria-hidden="true"></i><span id="badge-text"></span></p>
   </header>
-  <section id="dock">
-    <button type="button" id="dock-toggle" aria-expanded="false" aria-controls="dock-body">
-      <span id="dock-summary"></span>
-    </button>
-    <div id="dock-body" hidden>
-      <p id="together-note" hidden>The longer of the two commutes.</p>
-      <div class="seg" id="mode" role="group" aria-label="Which trip">
-        <button type="button" data-mode="to_work" aria-pressed="true">To work</button>
-        <button type="button" data-mode="from_work" aria-pressed="false">Heading home</button>
-      </div>
-      <div id="sliders"></div>
-      <button type="button" id="about-open">About this data</button>
+
+  <section id="dock" class="glass panel" aria-label="Departure times">
+    <div id="dock-head" role="button" tabindex="0" aria-expanded="false" aria-controls="dock-wrap">
+      <span class="grabber" aria-hidden="true"></span>
+      <div id="dock-summary"></div>
+      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </div>
-    <div id="legend">
-      <div class="legend-words"><span>Shorter</span><span>Longer</span></div>
+    <div id="dock-wrap">
+      <div id="dock-body">
+        <div class="seg" id="mode" role="group" aria-label="Which trip">
+          <span class="seg-thumb" aria-hidden="true"></span>
+          <button type="button" data-mode="to_work" aria-pressed="true">To work</button>
+          <button type="button" data-mode="from_work" aria-pressed="false">From work</button>
+        </div>
+        <div id="sliders"></div>
+        <button type="button" class="pill-btn" id="about-open">About this data</button>
+      </div>
+    </div>
+    <div id="legend" role="img" aria-label="Color scale from shorter to longer drive">
+      <span id="leg-min"></span>
       <div class="ramp" aria-hidden="true"></div>
-      <div class="legend-words"><span id="leg-min"></span><span id="leg-max"></span></div>
+      <span id="leg-max"></span>
     </div>
   </section>
-  <section id="sheet" hidden>
-    <div class="sheet-top">
-      <p id="place">Around here</p>
-      <button type="button" id="close">Close</button>
+
+  <section id="sheet" class="glass panel detail" aria-label="Drive times at this spot" inert>
+    <div class="sheet-head" id="sheet-head">
+      <span class="grabber" aria-hidden="true"></span>
+      <div class="sheet-top">
+        <p id="place">Around here</p>
+        <button type="button" class="pill-btn small" id="close">Close</button>
+      </div>
     </div>
     <p id="outside" hidden></p>
     <div id="rows"></div>
   </section>
-  <section id="about" hidden>
-    <div class="sheet-top">
-      <p>About this data</p>
-      <button type="button" id="about-close">Close</button>
+
+  <section id="about" class="glass panel detail" aria-label="About this data" inert>
+    <div class="sheet-head">
+      <span class="grabber" aria-hidden="true"></span>
+      <div class="sheet-top">
+        <p>About this data</p>
+        <button type="button" class="pill-btn small" id="about-close">Close</button>
+      </div>
     </div>
     <div id="about-body"></div>
   </section>
-  <p id="status" hidden></p>
+
+  <main id="locked" hidden>
+    <div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div>
+    <div class="lock-card glass">
+      <div class="lock-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="3" fill="currentColor" opacity=".9"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </div>
+      <h1>This map is private</h1>
+      <p>Open it with your share link.</p>
+      <p id="locked-note" hidden></p>
+    </div>
+  </main>
+
   <script src="vendor/leaflet.js"></script>
   <script src="interpolate.js"></script>
   <script src="geocode.js"></script>
