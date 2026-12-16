@@ -190,6 +190,10 @@ function boot() {
   initDock();
   initDismiss(sheet, $("sheet-head"), closeSheet);
   initDismiss(about, about.querySelector(".sheet-head"), closeAbout);
+  buildBest();
+  initDismiss(best, $("best-head"), closeBest);
+  bestOpen.addEventListener("click", () => (best.classList.contains("open") ? closeBest() : openBest()));
+  $("best-close").addEventListener("click", closeBest);
   document.body.classList.remove("is-loading");
   document.body.classList.add("ready");
   window.__commute = { data, map, state, geocoder };
@@ -514,12 +518,15 @@ function initDismiss(panel, handle, onClose) {
 
 /* Show one of: the dock, the result sheet, the about panel. */
 function setPanel(name) {
-  const detail = name === "sheet" || name === "about";
+  const detail = name === "sheet" || name === "about" || name === "best";
   document.body.classList.toggle("detail-open", detail);
   sheet.classList.toggle("open", name === "sheet");
   about.classList.toggle("open", name === "about");
+  best.classList.toggle("open", name === "best");
   sheet.inert = name !== "sheet";
   about.inert = name !== "about";
+  best.inert = name !== "best";
+  if (name !== "best") bestOpen.setAttribute("aria-expanded", "false");
   dock.inert = detail;
   updatePanelHeight();
 }
@@ -528,13 +535,14 @@ function updatePanelHeight() {
   let panel = dock;
   if (about.classList.contains("open")) panel = about;
   else if (sheet.classList.contains("open")) panel = sheet;
+  else if (best.classList.contains("open")) panel = best;
   root.style.setProperty("--panel-h", panel.offsetHeight + "px");
 }
 
 function watchPanels() {
   if (!("ResizeObserver" in window)) return;
   const observer = new ResizeObserver(updatePanelHeight);
-  for (const panel of [dock, sheet, about]) observer.observe(panel);
+  for (const panel of [dock, sheet, about, best]) observer.observe(panel);
 }
 
 /* ---------- Search ---------- */
@@ -558,6 +566,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if (searchForm.classList.contains("open")) setSearchOpen(false);
   else if (about.classList.contains("open")) closeAbout();
+  else if (best.classList.contains("open")) closeBest();
   else if (sheet.classList.contains("open")) closeSheet();
 });
 
@@ -622,6 +631,7 @@ function choosePlace(place) {
   searchInput.value = place.label;
   setSearchOpen(false);
   setDockOpen(false);
+  clearPocket();
   state.tap = { lat: place.lat, lon: place.lon };
   state.placeLabel = place.label;
   openSheet(true);
@@ -680,6 +690,7 @@ function buildMap() {
   map.fitBounds(bounds, { paddingTopLeft: [12, 112], paddingBottomRight: [12, 170], animate: false });
   map.on("click", (event) => {
     if (searchForm.classList.contains("open")) setSearchOpen(false);
+    clearPocket();
     state.tap = { lat: event.latlng.lat, lon: event.latlng.lng };
     state.placeLabel = "Around here";
     setDockOpen(false);
@@ -1276,6 +1287,112 @@ function fitToPoint(point) {
   else map.flyTo(target, zoom, { duration: 1.1, easeLinearity: 0.22 });
 }
 
+/* ---------- Best spots: top 3 pockets, computed at build time and kept in the encrypted data ---------- */
+
+const best = $("best");
+const bestOpen = $("best-open");
+let pocket = null;
+
+function bestPicks() {
+  return data && data.best_spots && Array.isArray(data.best_spots.picks) ? data.best_spots.picks : [];
+}
+
+function chipColor(score) {
+  const scale = viewScale("together");
+  const rgb = thermal(colorPos(scale, score));
+  return "rgb(" + rgb.join(",") + ")";
+}
+
+function buildBest() {
+  const picks = bestPicks();
+  if (!picks.length) return;
+  bestOpen.hidden = false;
+  const list = $("best-list");
+  list.replaceChildren();
+  picks.forEach((pick, i) => {
+    const item = document.createElement("li");
+    item.style.setProperty("--i", String(i));
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "best-pick";
+    button.setAttribute("aria-label", pick.rank + ". " + pick.name + ", combined score " + fmtMin(pick.score) + " min. Show on the map.");
+    const rank = textEl("span", "best-rank", String(pick.rank));
+    const main = document.createElement("span");
+    main.className = "best-main";
+    const nameRow = document.createElement("span");
+    nameRow.className = "best-name-row";
+    const chip = document.createElement("i");
+    chip.className = "best-chip";
+    chip.style.background = chipColor(pick.score);
+    chip.setAttribute("aria-hidden", "true");
+    nameRow.append(chip, textEl("span", "best-name", pick.name));
+    main.append(nameRow);
+    const grid = document.createElement("span");
+    grid.className = "best-grid";
+    grid.append(textEl("span", "", ""), textEl("span", "h", "To work"), textEl("span", "h", "From work"));
+    for (const person of data.commuters) {
+      const t = pick[person.id] || {};
+      grid.append(
+        textEl("span", "p", person.name),
+        textEl("span", "m", t.to_work == null ? "–" : Math.round(t.to_work) + " min"),
+        textEl("span", "m", t.from_work == null ? "–" : Math.round(t.from_work) + " min")
+      );
+    }
+    main.append(grid);
+    const score = document.createElement("span");
+    score.className = "best-score";
+    score.append(textEl("b", "", fmtMin(pick.score)), textEl("small", "", "min avg"));
+    button.append(rank, main, score);
+    button.addEventListener("click", () => chooseBest(pick));
+    item.append(button);
+    list.append(item);
+  });
+  $("best-note").textContent = data.best_spots.note || "";
+}
+
+function openBest() {
+  if (!bestPicks().length) return;
+  setDockOpen(false);
+  if (searchForm.classList.contains("open")) setSearchOpen(false);
+  if (sheet.classList.contains("open")) closeSheet();
+  if (about.classList.contains("open")) closeAbout();
+  setPanel("best");
+  bestOpen.setAttribute("aria-expanded", "true");
+}
+
+function closeBest() {
+  if (!best.classList.contains("open")) return;
+  setPanel(null);
+  bestOpen.setAttribute("aria-expanded", "false");
+}
+
+function clearPocket() {
+  if (pocket && map && map.hasLayer(pocket)) map.removeLayer(pocket);
+  pocket = null;
+}
+
+function chooseBest(pick) {
+  closeBest();
+  clearPocket();
+  state.tap = { lat: pick.lat, lon: pick.lon };
+  state.placeLabel = pick.name;
+  setDockOpen(false);
+  openSheet(true);
+  dropPin();
+  pocket = L.circle([pick.lat, pick.lon], {
+    radius: pick.radius_m || 1300,
+    interactive: false,
+    className: "pocket-outline",
+    color: "#ffffff",
+    weight: 2,
+    opacity: 0.85,
+    dashArray: "5 6",
+    fillColor: "#ffffff",
+    fillOpacity: 0.06,
+  }).addTo(map);
+  scheduleRoutes();
+}
+
 /* ---------- Result sheet and about ---------- */
 
 function openSheet(fresh) {
@@ -1285,6 +1402,7 @@ function openSheet(fresh) {
 
 function closeSheet() {
   setPanel(null);
+  clearPocket();
   clearRoutes();
   state.tap = null;
   state.placeLabel = "";
