@@ -171,10 +171,11 @@ function boot() {
   }
   $("badge-text").textContent = data.source_label || "Typical weekday traffic (TomTom)";
   $("badge").hidden = false;
-  legendRolls.min = makeRoll(viewScale(state.who).min_minutes + " min");
-  legendRolls.max = makeRoll(viewScale(state.who).max_minutes + " min");
+  legendRolls.min = makeRoll(fmtMin(viewScale(state.who).min_minutes) + " min");
+  legendRolls.max = makeRoll(fmtMin(viewScale(state.who).max_minutes) + " min");
   $("leg-min").replaceChildren(legendRolls.min.el);
   $("leg-max").replaceChildren(legendRolls.max.el);
+  buildLegendTicks();
   legendShown = { min: viewScale(state.who).min_minutes, max: viewScale(state.who).max_minutes };
   updateLegendLabel();
   for (const point of data.area) areaRing.push(point);
@@ -849,18 +850,85 @@ function viewScale(who) {
   return byView || data.color;
 }
 
+function fmtMin(x) {
+  const r = Math.round(x * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
+/* Color position 0..1 for a minute value under one view's scale.
+   Linear scales map minutes straight onto the ramp. Quantile scales map through the
+   view's value distribution between the bounds, so evenly spaced colors hold evenly
+   many values. Values outside the bounds clamp to the end colors. */
+function colorPos(scale, v) {
+  const lo = scale.min_minutes;
+  const hi = scale.max_minutes;
+  if (v <= lo) return 0;
+  if (v >= hi) return 1;
+  if (scale.mapping !== "quantile" || !scale.knots) return (v - lo) / (hi - lo || 1);
+  const rank = knotRank(scale.knots, v);
+  const rLo = knotRank(scale.knots, lo);
+  const rHi = knotRank(scale.knots, hi);
+  return Math.min(Math.max((rank - rLo) / (rHi - rLo || 1), 0), 1);
+}
+
+function knotRank(knots, v) {
+  if (v <= knots[0][0]) return knots[0][1];
+  const last = knots[knots.length - 1];
+  if (v >= last[0]) return last[1];
+  let a = 0;
+  let b = knots.length - 1;
+  while (b - a > 1) {
+    const mid = (a + b) >> 1;
+    if (knots[mid][0] <= v) a = mid; else b = mid;
+  }
+  const span = knots[b][0] - knots[a][0] || 1;
+  const w = (v - knots[a][0]) / span;
+  return knots[a][1] + (knots[b][1] - knots[a][1]) * w;
+}
+
+function buildLegendTicks() {
+  const box = $("legend-ticks");
+  if (!box) return;
+  box.replaceChildren();
+  for (const t of [0.25, 0.5, 0.75]) {
+    const tick = document.createElement("span");
+    tick.className = "tick";
+    tick.style.left = t * 100 + "%";
+    const roll = makeRoll("");
+    tick.append(roll.el);
+    box.append(tick);
+    legendRolls["t" + t] = roll;
+  }
+  setLegendTicks(viewScale(state.who), false);
+}
+
+function setLegendTicks(scale, animate) {
+  const box = $("legend-ticks");
+  if (!box) return;
+  const ticks = scale.ticks || [];
+  box.hidden = !ticks.length;
+  for (const t of [0.25, 0.5, 0.75]) {
+    const found = ticks.find((item) => Math.abs(item[0] - t) < 1e-6);
+    const roll = legendRolls["t" + t];
+    if (roll && found) roll.set(fmtMin(found[1]), 1, animate);
+  }
+}
+
 function updateLegendLabel() {
   const s = viewScale(state.who);
   const legend = $("legend");
-  if (legend) legend.setAttribute("aria-label", "Color scale for this view, from " + s.min_minutes + " min (shorter) to " + s.max_minutes + " min (longer)");
+  if (!legend) return;
+  const ticks = (s.ticks || []).filter((item) => item[0] > 0 && item[0] < 1).map((item) => fmtMin(item[1]));
+  legend.setAttribute("aria-label", "Color scale for this view, from " + fmtMin(s.min_minutes) + " min (shorter) to " + fmtMin(s.max_minutes) + " min (longer)" + (ticks.length ? ", middle ticks " + ticks.join(", ") + " min" : ""));
 }
 
 function updateLegend(duration) {
   const s = viewScale(state.who);
   if (!legendRolls.min) return;
   const animate = duration > 0;
-  legendRolls.min.set(s.min_minutes + " min", s.min_minutes >= legendShown.min ? 1 : -1, animate);
-  legendRolls.max.set(s.max_minutes + " min", s.max_minutes >= legendShown.max ? 1 : -1, animate);
+  legendRolls.min.set(fmtMin(s.min_minutes) + " min", s.min_minutes >= legendShown.min ? 1 : -1, animate);
+  legendRolls.max.set(fmtMin(s.max_minutes) + " min", s.max_minutes >= legendShown.max ? 1 : -1, animate);
+  setLegendTicks(s, animate);
   legendShown = { min: s.min_minutes, max: s.max_minutes };
   updateLegendLabel();
 }
@@ -869,15 +937,9 @@ let legendShown = { min: 0, max: 0 };
 function drawField(from, to, amount, scaleMix = 1, fromScale = null, toScale = null) {
   const { pix } = geometry;
   const target = viewScale(state.who);
-  let low = target.min_minutes;
-  let high = target.max_minutes;
-  if (fromScale && toScale) {
-    const m = Math.min(Math.max(scaleMix, 0), 1);
-    low = fromScale.min_minutes + (toScale.min_minutes - fromScale.min_minutes) * m;
-    high = fromScale.max_minutes + (toScale.max_minutes - fromScale.max_minutes) * m;
-  }
-  scaleShown = { low, high };
-  const scale = (LUT_SIZE - 1) / (high - low || 1);
+  const blendScales = Boolean(fromScale && toScale);
+  const m = Math.min(Math.max(scaleMix, 0), 1);
+  scaleShown = { low: target.min_minutes, high: target.max_minutes };
   const shown = buffers.shown;
   const pixels = imageData.data;
   for (let k = 0; k < pix.length; k += 1) {
@@ -894,7 +956,12 @@ function drawField(from, to, amount, scaleMix = 1, fromScale = null, toScale = n
       pixels[o + 3] = 0;
       continue;
     }
-    let slot = Math.round((v - low) * scale);
+    let pos = colorPos(target, v);
+    if (blendScales) {
+      const pa = colorPos(fromScale, v);
+      pos = pa + (pos - pa) * m;
+    }
+    let slot = Math.round(pos * (LUT_SIZE - 1));
     if (slot < 0) slot = 0; else if (slot >= LUT_SIZE) slot = LUT_SIZE - 1;
     pixels[o] = lut[slot * 3];
     pixels[o + 1] = lut[slot * 3 + 1];
@@ -924,7 +991,7 @@ function runField(duration) {
   cancelAnimationFrame(morph.raf);
   morph.raf = 0;
   buffers.from.set(buffers.shown);
-  morph.fromScale = scaleShown ? { min_minutes: scaleShown.low, max_minutes: scaleShown.high } : viewScale(state.who);
+  morph.fromScale = morph.toScale || viewScale(state.who);
   morph.toScale = viewScale(state.who);
   computeTarget();
   if (state.tap && sheet.classList.contains("open")) fillSheet(false);

@@ -516,3 +516,19 @@ body.locked #map, body.locked #top, body.locked #dock, body.locked #sheet, body.
 #rows .route-note, .route-note {
   margin: 4px 4px 0; font-size: 12px; line-height: 1.4; color: var(--text-2); font-weight: 500;
 }
+
+/* Legend ticks: real minutes at the quarter points of the ramp. */
+.ramp-wrap { position: relative; flex: 1; padding-bottom: 14px; }
+.ramp-wrap .ramp { width: 100%; }
+.ticks { position: absolute; left: 0; right: 0; top: 11px; height: 14px; }
+.ticks[hidden] { display: none; }
+.ticks .tick {
+  position: absolute; top: 0; transform: translateX(-50%);
+  font-size: 10.5px; font-weight: 600; color: var(--text-2); white-space: nowrap;
+}
+.ticks .tick::before {
+  content: ""; position: absolute; left: 50%; top: -4px; width: 1px; height: 3px;
+  background: var(--text-2); opacity: .7;
+}
+#legend { align-items: flex-start; }
+#legend > span { line-height: 8px; }
