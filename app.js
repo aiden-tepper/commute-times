@@ -171,8 +171,12 @@ function boot() {
   }
   $("badge-text").textContent = data.source_label || "Typical weekday traffic (TomTom)";
   $("badge").hidden = false;
-  $("leg-min").textContent = data.color.min_minutes + " min";
-  $("leg-max").textContent = data.color.max_minutes + " min";
+  legendRolls.min = makeRoll(viewScale(state.who).min_minutes + " min");
+  legendRolls.max = makeRoll(viewScale(state.who).max_minutes + " min");
+  $("leg-min").replaceChildren(legendRolls.min.el);
+  $("leg-max").replaceChildren(legendRolls.max.el);
+  legendShown = { min: viewScale(state.who).min_minutes, max: viewScale(state.who).max_minutes };
+  updateLegendLabel();
   for (const point of data.area) areaRing.push(point);
   grid = new Map(data.cells.map((cell) => [cell.row + "," + cell.col, cell]));
   buildLattice();
@@ -228,6 +232,7 @@ function whoButton(label, id) {
     }
     placeThumb(whoBar, true);
     changeSliders();
+    updateLegend(650);
     requestField(650);
     updateRouteVisibility();
     if (routeLayers.size && state.tap && sheet.classList.contains("open")) fitRoutes(state.tap);
@@ -835,10 +840,44 @@ function computeTarget() {
   }
 }
 
-function drawField(from, to, amount) {
+/* Per-view color scale: one range per view, shared by both directions and all departure times. */
+const legendRolls = { min: null, max: null };
+let scaleShown = null; // {low, high} currently painted
+
+function viewScale(who) {
+  const byView = data.color_by_view && data.color_by_view[who];
+  return byView || data.color;
+}
+
+function updateLegendLabel() {
+  const s = viewScale(state.who);
+  const legend = $("legend");
+  if (legend) legend.setAttribute("aria-label", "Color scale for this view, from " + s.min_minutes + " min (shorter) to " + s.max_minutes + " min (longer)");
+}
+
+function updateLegend(duration) {
+  const s = viewScale(state.who);
+  if (!legendRolls.min) return;
+  const animate = duration > 0;
+  legendRolls.min.set(s.min_minutes + " min", s.min_minutes >= legendShown.min ? 1 : -1, animate);
+  legendRolls.max.set(s.max_minutes + " min", s.max_minutes >= legendShown.max ? 1 : -1, animate);
+  legendShown = { min: s.min_minutes, max: s.max_minutes };
+  updateLegendLabel();
+}
+let legendShown = { min: 0, max: 0 };
+
+function drawField(from, to, amount, scaleMix = 1, fromScale = null, toScale = null) {
   const { pix } = geometry;
-  const low = data.color.min_minutes;
-  const scale = (LUT_SIZE - 1) / (data.color.max_minutes - low || 1);
+  const target = viewScale(state.who);
+  let low = target.min_minutes;
+  let high = target.max_minutes;
+  if (fromScale && toScale) {
+    const m = Math.min(Math.max(scaleMix, 0), 1);
+    low = fromScale.min_minutes + (toScale.min_minutes - fromScale.min_minutes) * m;
+    high = fromScale.max_minutes + (toScale.max_minutes - fromScale.max_minutes) * m;
+  }
+  scaleShown = { low, high };
+  const scale = (LUT_SIZE - 1) / (high - low || 1);
   const shown = buffers.shown;
   const pixels = imageData.data;
   for (let k = 0; k < pix.length; k += 1) {
@@ -885,6 +924,8 @@ function runField(duration) {
   cancelAnimationFrame(morph.raf);
   morph.raf = 0;
   buffers.from.set(buffers.shown);
+  morph.fromScale = scaleShown ? { min_minutes: scaleShown.low, max_minutes: scaleShown.high } : viewScale(state.who);
+  morph.toScale = viewScale(state.who);
   computeTarget();
   if (state.tap && sheet.classList.contains("open")) fillSheet(false);
   const first = firstField;
@@ -909,7 +950,7 @@ function runField(duration) {
     }
     // Views settle with a slight spring; slider scrubbing uses a quick ease-out.
     const amount = spring ? springValue(elapsed / 1000, 0.8, 1.9) : 1 - Math.pow(1 - t, 3);
-    drawField(buffers.from, buffers.target, amount);
+    drawField(buffers.from, buffers.target, amount, amount, morph.fromScale, morph.toScale);
     morph.raf = requestAnimationFrame(frame);
   };
   morph.raf = requestAnimationFrame(frame);
