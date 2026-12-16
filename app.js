@@ -229,6 +229,8 @@ function whoButton(label, id) {
     placeThumb(whoBar, true);
     changeSliders();
     requestField(650);
+    updateRouteVisibility();
+    if (routeLayers.size && state.tap && sheet.classList.contains("open")) fitRoutes(state.tap);
   });
   return button;
 }
@@ -241,8 +243,9 @@ modeBar.addEventListener("click", (event) => {
     item.setAttribute("aria-pressed", item === button ? "true" : "false");
   }
   placeThumb(modeBar, true);
-  renderSliders();
+  resizeDockBody(renderSliders);
   requestField(650);
+  if (state.tap && sheet.classList.contains("open")) scheduleRoutes();
 });
 
 function changeSliders() {
@@ -616,6 +619,9 @@ function choosePlace(place) {
   state.tap = { lat: place.lat, lon: place.lon };
   state.placeLabel = place.label;
   openSheet(true);
+  dropPin(); // place the marker, or move it if one is already on the map
+  scheduleRoutes();
+  if (insideRing(place.lon, place.lat, areaRing)) return; // the routes fit handles the move
   const zoom = Math.max(map.getZoom(), 14);
   // Park the place in the open space above the sheet.
   const target = map.unproject(map.project([place.lat, place.lon], zoom).add([0, 120]), zoom);
@@ -673,7 +679,10 @@ function buildMap() {
     setDockOpen(false);
     openSheet(true);
     dropPin();
-    // Nudge the map so the spot stays above the sheet.
+    scheduleRoutes();
+    // Nudge the map so the spot stays above the sheet. Inside the area the
+    // routes fit takes over once they arrive.
+    if (insideRing(event.latlng.lng, event.latlng.lat, areaRing)) return;
     const point = map.latLngToContainerPoint(event.latlng);
     const limit = map.getSize().y - 280;
     if (point.y > limit && !reduced()) map.panBy([0, point.y - limit], { duration: 0.7 });
@@ -692,7 +701,19 @@ function buildMap() {
 let heatCanvas = null;
 
 function dropPin() {
-  if (!state.tap || pin) return;
+  if (!state.tap || !map) return;
+  // One marker only: later taps and searches move it instead of adding another.
+  if (pin) {
+    pin.setLatLng([state.tap.lat, state.tap.lon]);
+    if (!map.hasLayer(pin)) pin.addTo(map);
+    const dot = pin.getElement() && pin.getElement().firstElementChild;
+    if (dot && !reduced()) {
+      dot.style.animation = "none";
+      void dot.offsetWidth;
+      dot.style.animation = "";
+    }
+    return;
+  }
   pin = L.marker([state.tap.lat, state.tap.lon], {
     icon: L.divIcon({ className: "search-pin", html: "<span></span>", iconSize: [18, 18], iconAnchor: [9, 9] }),
     interactive: false,
@@ -940,6 +961,213 @@ function thermal(amount) {
   return lower[1].map((channel, index) => Math.round(channel + (upper[1][index] - channel) * mix));
 }
 
+
+/* ---------- Routes: likely driving path from the point to each workplace ---------- */
+
+const ROUTE_NOTE = "Route lines show the likely driving path, from OpenStreetMap routing (OSRM). The drive times come from the TomTom data, not from these lines.";
+const ROUTE_URL = "https://router.project-osrm.org/route/v1/driving/";
+// Distinct hues that stay clear of the thermal ramp: cyan for Aiden, lime for Jonah.
+const ROUTE_COLORS = { aiden: "#22d3ee", jonah: "#a3e635" };
+const routeCache = new Map();
+const routeLayers = new Map(); // personId -> { casing, glow, line, end }
+let routeTimer = 0;
+let routeAbort = null;
+let routeSeq = 0;
+
+function routeKey(point, mode, person) {
+  return point.lat.toFixed(5) + "," + point.lon.toFixed(5) + "|" + mode + "|" + person.id;
+}
+
+function requestRoute(point, mode, person) {
+  const key = routeKey(point, mode, person);
+  if (routeCache.has(key)) return routeCache.get(key);
+  const here = point.lon + "," + point.lat;
+  const work = person.lon + "," + person.lat;
+  const pair = mode === "from_work" ? work + ";" + here : here + ";" + work;
+  const promise = fetch(ROUTE_URL + pair + "?overview=full&geometries=geojson", {
+    signal: routeAbort ? routeAbort.signal : undefined,
+    headers: { Accept: "application/json" },
+  }).then((response) => {
+    if (!response.ok) throw new Error("route " + response.status);
+    return response.json();
+  }).then((payload) => {
+    const coords = payload && payload.code === "Ok" && payload.routes && payload.routes[0]
+      && payload.routes[0].geometry && payload.routes[0].geometry.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) throw new Error("no route");
+    return coords.map(([lon, lat]) => [lat, lon]);
+  }).catch((error) => {
+    if (error.name !== "AbortError") routeCache.delete(key); // try again next time
+    throw error;
+  });
+  routeCache.set(key, promise);
+  return promise;
+}
+
+function scheduleRoutes() {
+  window.clearTimeout(routeTimer);
+  routeSeq += 1;
+  if (routeAbort) routeAbort.abort();
+  routeAbort = null;
+  if (!state.tap || !map) return;
+  if (!insideRing(state.tap.lon, state.tap.lat, areaRing)) {
+    clearRouteLayers();
+    return;
+  }
+  const seq = routeSeq;
+  const point = { lat: state.tap.lat, lon: state.tap.lon };
+  const mode = state.mode;
+  const cached = data.commuters.every((person) => routeCache.has(routeKey(point, mode, person)));
+  routeTimer = window.setTimeout(() => loadRoutes(seq, point, mode), cached ? 0 : 220);
+}
+
+async function loadRoutes(seq, point, mode) {
+  routeAbort = new AbortController();
+  let results;
+  try {
+    results = await Promise.all(data.commuters.map((person) =>
+      requestRoute(point, mode, person).then((latlngs) => ({ person, latlngs }), () => null)));
+  } catch (error) {
+    results = [];
+  }
+  if (seq !== routeSeq) return;
+  const found = results.filter(Boolean);
+  clearRouteLayers();
+  if (!found.length) {
+    // Routing failed or is busy: no lines, no error. Keep the point in view.
+    fitToPoint(point);
+    return;
+  }
+  for (const { person, latlngs } of found) routeLayers.set(person.id, makeRoute(person, latlngs));
+  updateRouteVisibility(true);
+  fitRoutes(point);
+}
+
+function makeRoute(person, latlngs) {
+  const color = ROUTE_COLORS[person.id] || "#22d3ee";
+  const base = { interactive: false, lineCap: "round", lineJoin: "round", smoothFactor: 1.2 };
+  const casing = L.polyline(latlngs, { ...base, color: "#07070c", weight: 8, opacity: 0.55, className: "route-casing" });
+  const glow = L.polyline(latlngs, { ...base, color, weight: 12, opacity: 0.32, className: "route-glow" });
+  const line = L.polyline(latlngs, { ...base, color, weight: 4, opacity: 1, className: "route-line" });
+  const work = [person.lat, person.lon];
+  const end = L.marker(work, {
+    interactive: false,
+    keyboard: false,
+    zIndexOffset: 300,
+    icon: L.divIcon({
+      className: "route-end",
+      html: '<span class="ring" style="--route:' + color + '"></span><b>Work</b>',
+      iconSize: [18, 18],
+      iconAnchor: [9, 9],
+    }),
+  });
+  return { casing, glow, line, end };
+}
+
+function routeShown(personId) {
+  return state.who === "together" || state.who === personId;
+}
+
+function updateRouteVisibility(animate = false) {
+  if (!map) return;
+  // Later people draw on top so both are readable where the routes overlap.
+  const order = data ? data.commuters.map((p) => p.id) : [];
+  order.forEach((id, i) => {
+    const r = routeLayers.get(id);
+    if (!r) return;
+    const show = routeShown(id) && sheet.classList.contains("open");
+    for (const part of [r.casing, r.glow, r.line, r.end]) {
+      const on = map.hasLayer(part);
+      if (show && !on) part.addTo(map);
+      if (!show && on) map.removeLayer(part);
+    }
+    if (show) {
+      for (const part of [r.casing, r.glow, r.line]) {
+        if (part.bringToFront) part.bringToFront();
+      }
+      if (animate || !r.drawn) {
+        drawIn(r, i);
+        r.drawn = true;
+      }
+    }
+  });
+}
+
+function drawIn(route, index) {
+  if (reduced()) return;
+  const paths = [route.casing, route.glow, route.line].map((part) => part.getElement()).filter(Boolean);
+  for (const path of paths) {
+    let length = 0;
+    try { length = path.getTotalLength(); } catch (error) { length = 0; }
+    if (!length) continue;
+    path.style.transition = "none";
+    path.style.strokeDasharray = length + " " + length;
+    path.style.strokeDashoffset = String(length);
+  }
+  // Force a style flush so the transition starts from the hidden state.
+  if (paths[0]) void paths[0].getBoundingClientRect();
+  const delay = 120 + index * 160;
+  for (const path of paths) {
+    path.style.transition = "stroke-dashoffset 1.3s cubic-bezier(.35,.1,.2,1) " + delay + "ms";
+    path.style.strokeDashoffset = "0";
+  }
+}
+
+function clearRouteLayers() {
+  for (const r of routeLayers.values()) {
+    for (const part of [r.casing, r.glow, r.line, r.end]) if (map && map.hasLayer(part)) map.removeLayer(part);
+  }
+  routeLayers.clear();
+}
+
+function clearRoutes() {
+  window.clearTimeout(routeTimer);
+  routeSeq += 1;
+  if (routeAbort) routeAbort.abort();
+  routeAbort = null;
+  clearRouteLayers();
+}
+
+/* Padding that keeps things clear of the top bar and the bottom sheet. */
+function routePadding() {
+  const size = map.getSize();
+  const top = (document.getElementById("top").getBoundingClientRect().bottom || 110) + 44;
+  let bottom = 220;
+  if (sheet.classList.contains("open")) {
+    bottom = size.y - sheet.getBoundingClientRect().top + 56;
+  }
+  bottom = Math.min(bottom, size.y * 0.5);
+  return { top: Math.min(top, size.y * 0.3), bottom };
+}
+
+function fitRoutes(point) {
+  const bounds = L.latLngBounds([[point.lat, point.lon]]);
+  let any = false;
+  for (const [id, r] of routeLayers) {
+    if (!routeShown(id)) continue;
+    bounds.extend(r.line.getBounds());
+    any = true;
+  }
+  if (!any) return fitToPoint(point);
+  const pad = routePadding();
+  map.fitBounds(bounds, {
+    paddingTopLeft: [44, pad.top],
+    paddingBottomRight: [44, pad.bottom],
+    maxZoom: 14,
+    animate: !reduced(),
+    duration: 1.1,
+    easeLinearity: 0.22,
+  });
+}
+
+function fitToPoint(point) {
+  const zoom = Math.max(map.getZoom(), 13);
+  const pad = routePadding();
+  const shift = (pad.bottom - pad.top) / 2;
+  const target = map.unproject(map.project([point.lat, point.lon], zoom).add([0, shift]), zoom);
+  if (reduced()) map.setView(target, zoom, { animate: false });
+  else map.flyTo(target, zoom, { duration: 1.1, easeLinearity: 0.22 });
+}
+
 /* ---------- Result sheet and about ---------- */
 
 function openSheet(fresh) {
@@ -949,6 +1177,7 @@ function openSheet(fresh) {
 
 function closeSheet() {
   setPanel(null);
+  clearRoutes();
   state.tap = null;
   state.placeLabel = "";
   if (pin) {
@@ -1008,6 +1237,7 @@ function fillSheet(fresh) {
     );
     rows.append(row);
   });
+  rows.append(textEl("p", "route-note", ROUTE_NOTE));
 }
 
 function fillAbout() {
@@ -1015,6 +1245,7 @@ function fillAbout() {
   body.replaceChildren();
   const lines = data.about.slice();
   lines.push("Address search uses OpenStreetMap names through Photon, kept to the Los Angeles area. It is separate from the drive-time data.");
+  lines.push(ROUTE_NOTE);
   for (const line of lines) {
     const paragraph = document.createElement("p");
     paragraph.textContent = line;
