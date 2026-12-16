@@ -184,6 +184,7 @@ body.is-loading #map { opacity: 0; }
 #mode { background: var(--inner); padding: 3px; }
 #mode .seg-thumb { top: 3px; bottom: 3px; }
 #who { padding: 0; }
+#who button { flex: 1 1 auto; padding: 0 9px; font-size: 14.5px; }
 
 /* Dataset chip */
 .chip {

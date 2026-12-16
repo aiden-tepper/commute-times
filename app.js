@@ -1,4 +1,4 @@
-/* Drive-time map. Together is the longer of the two, each person at their own departure.
+/* Drive-time map. All together is the longest of everyone's drives, each person at their own departure.
 
 The page opens only with a share link (#k=<key>). The key stays in the URL fragment,
 which browsers never send to a server. Without a valid key there is nothing to show. */
@@ -220,7 +220,7 @@ function lead(mode) {
 function buildWho() {
   for (const old of whoBar.querySelectorAll("button")) old.remove();
   for (const person of data.commuters) whoBar.append(whoButton(person.name, person.id));
-  whoBar.append(whoButton("Together", "together"));
+  whoBar.append(whoButton("All together", "together"));
 }
 
 function whoButton(label, id) {
@@ -840,16 +840,20 @@ function computeTarget() {
     fillPerson(out, state.who);
     return;
   }
-  const [first, second] = data.commuters;
-  fillPerson(buffers.a, first.id);
-  fillPerson(buffers.b, second.id);
+  // Longest of everyone's drives, each at their own departure time.
   const { pix } = geometry;
-  for (let k = 0; k < pix.length; k += 1) {
-    const p = pix[k];
-    const x = buffers.a[p];
-    const y = buffers.b[p];
-    out[p] = x !== x || y !== y ? NaN : Math.max(x, y);
-  }
+  data.commuters.forEach((person, i) => {
+    const key = "p" + i;
+    if (!buffers[key] || buffers[key].length !== out.length) buffers[key] = new Float32Array(out.length);
+    fillPerson(buffers[key], person.id);
+    for (let k = 0; k < pix.length; k += 1) {
+      const p = pix[k];
+      const x = buffers[key][p];
+      if (i === 0) out[p] = x;
+      else if (x !== x || out[p] !== out[p]) out[p] = NaN;
+      else if (x > out[p]) out[p] = x;
+    }
+  });
 }
 
 /* Per-view color scale: one range per view, shared by both directions and all departure times. */
@@ -1085,8 +1089,8 @@ function thermal(amount) {
 
 const ROUTE_NOTE = "Route lines show the likely driving path, from OpenStreetMap routing (OSRM). The drive times come from the TomTom data, not from these lines.";
 const ROUTE_URL = "https://router.project-osrm.org/route/v1/driving/";
-// Distinct hues that stay clear of the thermal ramp: cyan for Aiden, lime for Jonah.
-const ROUTE_COLORS = { aiden: "#22d3ee", jonah: "#a3e635" };
+// Distinct hues that stay clear of the thermal ramp: cyan for Aiden, lime for Jonah, pink for Evan.
+const ROUTE_COLORS = { aiden: "#22d3ee", jonah: "#a3e635", evan: "#ff6bd6" };
 const routeCache = new Map();
 const routeLayers = new Map(); // personId -> { casing, glow, line, end }
 let routeTimer = 0;
@@ -1298,8 +1302,10 @@ function bestPicks() {
 }
 
 function chipColor(score) {
+  // The best scores sit at the dark end of the ramp, which reads as black on the glass.
+  // Chips use the readable middle-to-light part of the ramp: lower score, deeper orange.
   const scale = viewScale("together");
-  const rgb = thermal(colorPos(scale, score));
+  const rgb = thermal(0.5 + 0.45 * colorPos(scale, score));
   return "rgb(" + rgb.join(",") + ")";
 }
 
@@ -1459,7 +1465,7 @@ function fillSheet(fresh) {
       textEl("span", "who", item.name),
       textEl("span", "when", lead(state.mode) + formatTime(item.slot)),
       textEl("span", "mins", item.whole == null ? "No estimate" : item.whole + " min"),
-      textEl("span", "tag", longer.length > 1 ? "Same" : "Longer")
+      textEl("span", "tag", longer.length > 1 ? "Same" : (scored.length > 2 ? "Longest" : "Longer"))
     );
     rows.append(row);
   });
